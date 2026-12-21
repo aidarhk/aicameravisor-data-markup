@@ -287,7 +287,7 @@ def save_annotation(image: np.ndarray, boxes: list[tuple[int, int, int, int, int
             continue
         xc, yc = (x1 + x2) / 2 / width, (y1 + y2) / 2 / height
         lines.append(f"{class_id} {xc:.6f} {yc:.6f} {bw / width:.6f} {bh / height:.6f}")
-    label_path.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+    label_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return image_path
 
 
