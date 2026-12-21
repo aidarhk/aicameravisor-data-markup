@@ -71,7 +71,11 @@ class Annotator:
             self.end = (x, y)
             self.dragging = False
         elif event == cv2.EVENT_MOUSEWHEEL:
-            delta = cv2.getMouseWheelDelta(flags)
+            # OpenCV exposes the wheel delta in the high 16 bits of flags
+            # on Windows; cv2.getMouseWheelDelta is not available in all builds.
+            delta = (flags >> 16) & 0xFFFF
+            if delta >= 0x8000:
+                delta -= 0x10000
             if delta:
                 before = self.to_image(x, y)
                 self.zoom = min(8.0, max(1.0, self.zoom * (1.25 if delta > 0 else 0.8)))
