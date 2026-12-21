@@ -9,7 +9,7 @@ from threading import Event
 import cv2
 import mss
 import numpy as np
-from pynput import keyboard
+from pynput import keyboard, mouse
 
 ROOT = Path(__file__).resolve().parent
 DATASET = ROOT / "output" / "dataset" / "helmet"
@@ -115,9 +115,18 @@ class Annotator:
 
 def capture_monitor(monitor_index: int) -> np.ndarray:
     with mss.mss() as sct:
-        if monitor_index < 1 or monitor_index >= len(sct.monitors):
-            raise ValueError(f"Монитор {monitor_index} не найден. Доступно: {len(sct.monitors)-1}")
-        shot = np.asarray(sct.grab(sct.monitors[monitor_index]))
+        if monitor_index == 0:
+            # Auto-select the physical display currently containing the mouse pointer.
+            px, py = mouse.Controller().position
+            candidates = sct.monitors[1:]
+            selected = next((i for i, mon in enumerate(candidates, start=1)
+                             if mon["left"] <= px < mon["left"] + mon["width"]
+                             and mon["top"] <= py < mon["top"] + mon["height"]), 1)
+        else:
+            selected = monitor_index
+        if selected < 1 or selected >= len(sct.monitors):
+            raise ValueError(f"Монитор {selected} не найден. Доступно: {len(sct.monitors)-1}")
+        shot = np.asarray(sct.grab(sct.monitors[selected]))
         return cv2.cvtColor(shot, cv2.COLOR_BGRA2BGR)
 
 
@@ -148,7 +157,7 @@ def save_annotation(image: np.ndarray, boxes: list[tuple[int, int, int, int, int
 
 def main():
     parser = argparse.ArgumentParser(description="Глобальный скриншотер и YOLO-разметчик касок")
-    parser.add_argument("--monitor", type=int, default=1, help="Номер монитора: 1 — основной, 2 — следующий")
+    parser.add_argument("--monitor", type=int, default=0, help="0 — автоматически по положению курсора; 1, 2... — конкретный монитор")
     args = parser.parse_args()
     screenshot_requested = Event()
 
@@ -160,7 +169,7 @@ def main():
     listener.start()
     print("AiCameraVisor Data Markup запущен.")
     print(f"Сохранение: {DATASET}")
-    print("Нажмите F8 в любой программе, чтобы сделать скриншот и начать разметку.")
+    print("Нажмите F8 в любой программе: будет снят монитор под курсором и откроется разметка.")
     try:
         while True:
             if not screenshot_requested.wait(0.2):
