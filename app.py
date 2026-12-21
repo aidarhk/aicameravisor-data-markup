@@ -130,6 +130,63 @@ def capture_monitor(monitor_index: int) -> np.ndarray:
         return cv2.cvtColor(shot, cv2.COLOR_BGRA2BGR)
 
 
+
+def select_crop(image: np.ndarray) -> np.ndarray | None:
+    """Let the user crop the screenshot before drawing object annotations."""
+    height, width = image.shape[:2]
+    display_width = min(1500, width)
+    display_height = max(1, round(height * display_width / width))
+    if display_height > 850:
+        display_height = 850
+        display_width = max(1, round(width * display_height / height))
+    scale_x, scale_y = width / display_width, height / display_height
+    start = None
+    end = None
+    dragging = False
+    window = "AiCameraVisor — обрезка скриншота"
+
+    def on_mouse(event, x, y, flags, _):
+        nonlocal start, end, dragging
+        if event == cv2.EVENT_LBUTTONDOWN:
+            start = end = (x, y)
+            dragging = True
+        elif event == cv2.EVENT_MOUSEMOVE and dragging:
+            end = (x, y)
+        elif event == cv2.EVENT_LBUTTONUP and dragging:
+            end = (x, y)
+            dragging = False
+
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(window, display_width, display_height)
+    cv2.setMouseCallback(window, on_mouse)
+    print("Обрезка: выделите область мышью и нажмите Enter. Enter без выделения — весь экран; Esc — отмена.")
+    try:
+        while True:
+            canvas = cv2.resize(image, (display_width, display_height))
+            if start is not None and end is not None:
+                cv2.rectangle(canvas, start, end, (0, 180, 255), 2)
+            cv2.imshow(window, canvas)
+            key = cv2.waitKey(20) & 0xFF
+            if key in (13, 10):
+                if start is None or end is None:
+                    return image
+                x1, x2 = sorted((start[0], end[0]))
+                y1, y2 = sorted((start[1], end[1]))
+                x1 = max(0, min(width, round(x1 * scale_x)))
+                x2 = max(0, min(width, round(x2 * scale_x)))
+                y1 = max(0, min(height, round(y1 * scale_y)))
+                y2 = max(0, min(height, round(y2 * scale_y)))
+                if x2 - x1 < 5 or y2 - y1 < 5:
+                    print("Область слишком маленькая. Выделите область ещё раз.")
+                    start = end = None
+                    continue
+                return image[y1:y2, x1:x2].copy()
+            if key == 27:
+                return None
+    finally:
+        cv2.destroyWindow(window)
+
+
 def save_annotation(image: np.ndarray, boxes: list[tuple[int, int, int, int, int]]) -> Path:
     if not boxes:
         raise ValueError("Нет размеченных прямоугольников — скриншот не сохранён.")
@@ -176,7 +233,11 @@ def main():
                 continue
             screenshot_requested.clear()
             try:
-                frame = capture_monitor(args.monitor)
+                screenshot = capture_monitor(args.monitor)
+                frame = select_crop(screenshot)
+                if frame is None:
+                    print("Скриншот отменён.")
+                    continue
                 window = "AiCameraVisor — разметка касок"
                 annotator = Annotator(frame, window)
                 result = annotator.run()
