@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ DATASET = ROOT / "output" / "dataset" / "helmet"
 IMAGES = DATASET / "images"
 LABELS = DATASET / "labels"
 
-HELP = "F8: screenshot | drag: box | H: helmet | N: no helmet | U: undo | Enter: save | Esc: cancel"
+HELP = "F8: screenshot | drag: box | H: helmet | N: no helmet | U: undo | G: grid | wheel: zoom | Enter: save | Esc: cancel"
 
 
 class Annotator:
@@ -29,15 +30,35 @@ class Annotator:
         if self.display_height > 850:
             self.display_height = 850
             self.display_width = max(1, round(self.width * self.display_height / self.height))
-        self.scale_x = self.width / self.display_width
-        self.scale_y = self.height / self.display_height
         self.boxes: list[tuple[int, int, int, int, int]] = []
         self.start = None
         self.end = None
         self.dragging = False
+        self.zoom = 1.0
+        self.center_x = self.width / 2
+        self.center_y = self.height / 2
+        self.settings_path = ROOT / "settings.json"
+        try:
+            settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            settings = {}
+        self.grid_enabled = bool(settings.get("grid_enabled", True))
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(window, self.display_width, self.display_height)
         cv2.setMouseCallback(window, self.mouse)
+
+    def viewport(self):
+        view_width = self.width / self.zoom
+        view_height = self.height / self.zoom
+        left = min(max(0.0, self.center_x - view_width / 2), max(0.0, self.width - view_width))
+        top = min(max(0.0, self.center_y - view_height / 2), max(0.0, self.height - view_height))
+        return left, top, view_width, view_height
+
+    def to_image(self, x, y):
+        left, top, view_width, view_height = self.viewport()
+        ix = round(left + x * view_width / self.display_width)
+        iy = round(top + y * view_height / self.display_height)
+        return (max(0, min(self.width - 1, ix)), max(0, min(self.height - 1, iy)))
 
     def mouse(self, event, x, y, flags, _):
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -49,6 +70,26 @@ class Annotator:
         elif event == cv2.EVENT_LBUTTONUP and self.dragging:
             self.end = (x, y)
             self.dragging = False
+        elif event == cv2.EVENT_MOUSEWHEEL:
+            delta = cv2.getMouseWheelDelta(flags)
+            if delta:
+                before = self.to_image(x, y)
+                self.zoom = min(8.0, max(1.0, self.zoom * (1.25 if delta > 0 else 0.8)))
+                view_width = self.width / self.zoom
+                view_height = self.height / self.zoom
+                self.center_x = before[0] - (x / self.display_width - 0.5) * view_width
+                self.center_y = before[1] - (y / self.display_height - 0.5) * view_height
+                self.center_x = min(max(self.center_x, view_width / 2), self.width - view_width / 2)
+                self.center_y = min(max(self.center_y, view_height / 2), self.height - view_height / 2)
+
+    def save_settings(self):
+        try:
+            self.settings_path.write_text(
+                json.dumps({"grid_enabled": self.grid_enabled}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"Не удалось сохранить настройки сетки: {exc}")
 
     def current_box(self):
         if self.start is None or self.end is None:
@@ -61,8 +102,9 @@ class Annotator:
         y2 = max(0, min(self.display_height - 1, y2))
         if x2 - x1 < 3 or y2 - y1 < 3:
             return None
-        return (round(x1 * self.scale_x), round(y1 * self.scale_y),
-                round(x2 * self.scale_x), round(y2 * self.scale_y))
+        ix1, iy1 = self.to_image(x1, y1)
+        ix2, iy2 = self.to_image(x2, y2)
+        return (min(ix1, ix2), min(iy1, iy2), max(ix1, ix2), max(iy1, iy2))
 
     def add_box(self, class_id: int):
         box = self.current_box()
@@ -79,24 +121,45 @@ class Annotator:
             print(f"Последняя рамка отменена. Осталось: {len(self.boxes)}")
 
     def render(self):
-        canvas = cv2.resize(self.image, (self.display_width, self.display_height))
-        for x1, y1, x2, y2, class_id in self.boxes:
+        left, top, view_width, view_height = self.viewport()
+        x1, y1 = round(left), round(top)
+        x2, y2 = min(self.width, round(left + view_width)), min(self.height, round(top + view_height))
+        visible = self.image[y1:y2, x1:x2]
+        canvas = cv2.resize(visible, (self.display_width, self.display_height))
+
+        if self.grid_enabled:
+            step = 50
+            for gx in range(step, self.display_width, step):
+                cv2.line(canvas, (gx, 0), (gx, self.display_height), (150, 150, 150), 1, cv2.LINE_AA)
+            for gy in range(step, self.display_height, step):
+                cv2.line(canvas, (0, gy), (self.display_width, gy), (150, 150, 150), 1, cv2.LINE_AA)
+
+        def to_screen(ix, iy):
+            sx = round((ix - left) * self.display_width / view_width)
+            sy = round((iy - top) * self.display_height / view_height)
+            return (sx, sy)
+
+        for bx1, by1, bx2, by2, class_id in self.boxes:
+            p1, p2 = to_screen(bx1, by1), to_screen(bx2, by2)
+            if p2[0] < 0 or p2[1] < 0 or p1[0] >= self.display_width or p1[1] >= self.display_height:
+                continue
             color = (50, 200, 50) if class_id == 0 else (40, 40, 230)
-            p1 = (round(x1 / self.scale_x), round(y1 / self.scale_y))
-            p2 = (round(x2 / self.scale_x), round(y2 / self.scale_y))
             cv2.rectangle(canvas, p1, p2, color, 2)
             cv2.putText(canvas, "helmet" if class_id == 0 else "no_helmet",
                         (p1[0], max(18, p1[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX,
                         0.6, color, 2, cv2.LINE_AA)
         box = self.current_box()
         if box:
-            p1 = (round(box[0] / self.scale_x), round(box[1] / self.scale_y))
-            p2 = (round(box[2] / self.scale_x), round(box[3] / self.scale_y))
-            cv2.rectangle(canvas, p1, p2, (255, 190, 0), 2)
+            cv2.rectangle(canvas, to_screen(box[0], box[1]), to_screen(box[2], box[3]),
+                          (255, 190, 0), 2)
+        status = f"Zoom: {self.zoom:.2f}x | Grid: {'ON' if self.grid_enabled else 'OFF'}"
+        cv2.putText(canvas, status, (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
+                    (255, 255, 255), 2, cv2.LINE_AA)
         cv2.imshow(self.window, canvas)
 
     def run(self) -> str:
         print("\\n" + HELP)
+        print("Колесо мыши — приближение/отдаление; G — сетка вкл/выкл; + / - — масштаб; 0 — сброс масштаба.")
         print("Выделите объект мышью, затем нажмите H или N. Можно отметить несколько объектов.")
         while True:
             self.render()
@@ -107,10 +170,22 @@ class Annotator:
                 self.add_box(1)
             elif key in (ord("u"), ord("U"), 26):
                 self.undo()
+            elif key in (ord("g"), ord("G")):
+                self.grid_enabled = not self.grid_enabled
+                self.save_settings()
+                print(f"Сетка: {'включена' if self.grid_enabled else 'выключена'}")
+            elif key in (ord("+"), ord("="), ord("]")):
+                self.zoom = min(8.0, self.zoom * 1.25)
+            elif key in (ord("-"), ord("_"), ord("[")):
+                self.zoom = max(1.0, self.zoom / 1.25)
+            elif key == ord("0"):
+                self.zoom = 1.0
+                self.center_x, self.center_y = self.width / 2, self.height / 2
             elif key in (13, 10):
                 return "save"
             elif key == 27:
                 return "cancel"
+
 
 
 def capture_monitor(monitor_index: int) -> np.ndarray:
