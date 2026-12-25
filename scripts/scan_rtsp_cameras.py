@@ -20,9 +20,10 @@ def parse_digest(value: str) -> dict[str, str]:
     if not match:
         return {}
     return {
-        key.lower(): val
-        for key, val in re.findall(r'(\w+)=(?:"([^"]*)"|([^,\s]+))', match.group(1))
-        for val in [val[0] or val[1]]
+        key.lower(): (quoted or unquoted)
+        for key, quoted, unquoted in re.findall(
+            r'(\w+)=(?:"([^"]*)"|([^,\s]+))', match.group(1)
+        )
     }
 
 
