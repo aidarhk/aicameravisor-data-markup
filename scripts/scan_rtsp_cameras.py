@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find RTSP endpoints on an authorized 192.168.x.x network and export their IPs."""
+"""Find RTSP endpoints on an authorized 192.168.x.x network and save one labeled frame per endpoint."""
 
 from __future__ import annotations
 
@@ -13,34 +13,38 @@ import socket
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
+
+import cv2
+import numpy as np
 
 
 def parse_digest(value: str) -> dict[str, str]:
-    match = re.search(r"Digest\s+(.+)", value, re.IGNORECASE)
+    match = re.search(r"Digest\\s+(.+)", value, re.IGNORECASE)
     if not match:
         return {}
     return {
         key.lower(): (quoted or unquoted)
         for key, quoted, unquoted in re.findall(
-            r'(\w+)=(?:"([^"]*)"|([^,\s]+))', match.group(1)
+            r'(\\w+)=(?:"([^"]*)"|([^,\\s]+))', match.group(1)
         )
     }
 
 
 def rtsp_request(ip: str, port: int, method: str, auth_header: str = "") -> tuple[int, str]:
     request = (
-        f"{method} rtsp://{ip}:{port}/ RTSP/1.0\r\n"
-        "CSeq: 1\r\n"
-        "User-Agent: AiCameraVisor-RTSP-Scanner/1.0\r\n"
-        + (f"{auth_header}\r\n" if auth_header else "")
-        + "\r\n"
+        f"{method} rtsp://{ip}:{port}/ RTSP/1.0\\r\\n"
+        "CSeq: 1\\r\\n"
+        "User-Agent: AiCameraVisor-RTSP-Scanner/1.0\\r\\n"
+        + (f"{auth_header}\\r\\n" if auth_header else "")
+        + "\\r\\n"
     )
     with socket.create_connection((ip, port), timeout=1.2) as sock:
         sock.settimeout(1.5)
         sock.sendall(request.encode("ascii", errors="ignore"))
         response = sock.recv(8192).decode("latin-1", errors="replace")
     first = response.splitlines()[0] if response else ""
-    match = re.match(r"RTSP/\d(?:\.\d)?\s+(\d{3})", first)
+    match = re.match(r"RTSP/\\d(?:\\.\\d)?\\s+(\\d{3})", first)
     return (int(match.group(1)), response) if match else (0, response)
 
 
@@ -65,11 +69,10 @@ def digest_header(username: str, password: str, challenge: str, uri: str) -> str
     )
 
 
-def probe(ip: str, ports: list[int], username: str, password: str) -> Optional[str]:
+def probe(ip: str, ports: list[int], username: str, password: str) -> Optional[tuple[str, int]]:
     for port in ports:
         try:
             status, response = rtsp_request(ip, port, "OPTIONS")
-            # A syntactically valid RTSP response confirms an RTSP service.
             if status == 0:
                 continue
             if status == 401 and username:
@@ -88,15 +91,91 @@ def probe(ip: str, ports: list[int], username: str, password: str) -> Optional[s
                 if auth:
                     status, _ = rtsp_request(ip, port, "OPTIONS", auth)
             if status in {200, 201, 202, 204, 301, 302, 400, 401, 403, 404, 405, 454, 455, 457}:
-                return ip
+                return ip, port
         except (OSError, TimeoutError):
             continue
     return None
 
 
+def labeled_frame(frame: np.ndarray, ip: str) -> np.ndarray:
+    """Draw the IP in a solid white rectangle in the upper-left corner."""
+    result = frame.copy()
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale, thickness = 0.75, 2
+    (text_width, text_height), baseline = cv2.getTextSize(ip, font, scale, thickness)
+    x, y = 12, 12
+    padding = 9
+    cv2.rectangle(
+        result,
+        (x, y),
+        (x + text_width + padding * 2, y + text_height + baseline + padding * 2),
+        (255, 255, 255),
+        -1,
+    )
+    cv2.putText(
+        result, ip, (x + padding, y + padding + text_height),
+        font, scale, (0, 0, 0), thickness, cv2.LINE_AA,
+    )
+    return result
+
+
+def capture_one_frame(
+    ip: str,
+    port: int,
+    username: str,
+    password: str,
+    timeout_ms: int,
+    width: int,
+    height: int,
+) -> tuple[np.ndarray, bool, str]:
+    """Try common RTSP paths; return a black placeholder when no frame can be read."""
+    auth = ""
+    if username:
+        auth = f"{quote(username, safe='')}:{quote(password, safe='')}@"
+    base = f"rtsp://{auth}{ip}:{port}"
+    paths = (
+        "/Streaming/Channels/101",
+        "/cam/realmonitor?channel=1&subtype=0",
+        "/h264/ch1/main/av_stream",
+        "/live",
+        "/stream1",
+        "/profile1/media.smp",
+        "/axis-media/media.amp",
+        "/",
+    )
+
+    for path in paths:
+        url = base + path
+        cap = None
+        try:
+            params = []
+            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+                params += [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms]
+            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+                params += [cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms]
+            if params:
+                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+            else:
+                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+            if not cap.isOpened():
+                continue
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            ok, frame = cap.read()
+            if ok and frame is not None and frame.size:
+                return labeled_frame(frame, ip), True, path
+        except Exception:
+            pass
+        finally:
+            if cap is not None:
+                cap.release()
+
+    black = np.zeros((height, width, 3), dtype=np.uint8)
+    return labeled_frame(black, ip), False, ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Scan an authorized 192.168.x.x network for RTSP cameras."
+        description="Scan an authorized 192.168.x.x network for RTSP cameras and save one frame per camera."
     )
     parser.add_argument("--network", default="192.168.0.0/16",
                         help="IPv4 network, default: 192.168.0.0/16")
@@ -106,9 +185,17 @@ def main() -> int:
     parser.add_argument("--password", default=os.getenv("RTSP_PASSWORD", ""))
     parser.add_argument("--workers", type=int, default=256)
     parser.add_argument("--timeout", type=float, default=1.2,
-                        help="Connection timeout in seconds (reserved for tuning)")
+                        help="RTSP connection timeout in seconds")
     parser.add_argument("--output", default="output/camera_ips.txt",
                         help="Output TXT file, one IP per line")
+    parser.add_argument("--screenshots", default="output/camera_screenshots",
+                        help="Directory for one JPEG snapshot per detected RTSP endpoint")
+    parser.add_argument("--snapshot-timeout", type=float, default=2.0,
+                        help="Open/read timeout per RTSP path in seconds")
+    parser.add_argument("--width", type=int, default=1280,
+                        help="Width of black placeholder images")
+    parser.add_argument("--height", type=int, default=720,
+                        help="Height of black placeholder images")
     args = parser.parse_args()
 
     network = ipaddress.ip_network(args.network, strict=False)
@@ -117,10 +204,12 @@ def main() -> int:
     ports = [int(value) for value in args.ports.split(",")]
     if not ports or any(port < 1 or port > 65535 for port in ports):
         parser.error("Invalid RTSP port list.")
+    if args.snapshot_timeout <= 0 or args.width <= 0 or args.height <= 0:
+        parser.error("Snapshot timeout and image dimensions must be positive.")
     workers = max(1, min(args.workers, 512))
 
     hosts = (str(address) for address in network.hosts())
-    found: set[str] = set()
+    found: set[tuple[str, int]] = set()
     total = network.num_addresses - 2 if network.prefixlen < 31 else network.num_addresses
     print(f"Scanning {network} ({total} addresses), RTSP ports: {ports}")
 
@@ -132,15 +221,40 @@ def main() -> int:
             result = future.result()
             if result:
                 found.add(result)
-                print(f"[RTSP] {result}")
+                print(f"[RTSP] {result[0]}:{result[1]}")
             if completed % 1024 == 0:
                 print(f"Progress: {completed}/{total}; found: {len(found)}")
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("".join(f"{ip}\n" for ip in sorted(found, key=ipaddress.ip_address)),
-                      encoding="utf-8")
-    print(f"Done. Found: {len(found)}. Saved: {output.resolve()}")
+    output.write_text(
+        "".join(f"{ip}\\n" for ip, _port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1]))),
+        encoding="utf-8",
+    )
+    print(f"IP list saved: {output.resolve()}")
+
+    screenshot_dir = Path(args.screenshots)
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+    report_lines = ["IP\\tRTSP port\\tFrame status\\tRTSP path"]
+    timeout_ms = max(100, int(args.snapshot_timeout * 1000))
+    for ip, port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1])):
+        frame, captured, path = capture_one_frame(
+            ip, port, args.username, args.password, timeout_ms, args.width, args.height
+        )
+        image_path = screenshot_dir / f"{ip.replace('.', '_')}.jpg"
+        if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+            print(f"[ERROR] Could not save screenshot: {image_path}")
+            report_lines.append(f"{ip}\\t{port}\\tSAVE_ERROR\\t")
+            continue
+        status = "OK" if captured else "BLACK_FRAME_NO_STREAM"
+        report_lines.append(f"{ip}\\t{port}\\t{status}\\t{path}")
+        print(f"[{'FRAME' if captured else 'BLACK'}] {ip}:{port} -> {image_path}")
+
+    report_path = screenshot_dir / "report.txt"
+    report_path.write_text("\\n".join(report_lines) + "\\n", encoding="utf-8")
+    print(f"Done. RTSP endpoints: {len(found)}")
+    print(f"Screenshots: {screenshot_dir.resolve()}")
+    print(f"Capture report: {report_path.resolve()}")
     return 0
 
 
