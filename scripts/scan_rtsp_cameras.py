@@ -234,7 +234,7 @@ def main() -> int:
         cached_ports: dict[str, set[int]] = {}
         if report_path.is_file():
             for line in report_path.read_text(encoding="utf-8-sig").splitlines()[1:]:
-                columns = line.split("\\t")
+                columns = line.split("\t")
                 if len(columns) >= 2:
                     try:
                         cached_ports.setdefault(columns[0], set()).add(int(columns[1]))
@@ -272,7 +272,7 @@ def main() -> int:
         known_ips = set(cached_ips)
         known_ips.update(ip for ip, _port in found)
         output.write_text(
-            "".join(f"{ip}\\n" for ip in sorted(known_ips, key=ipaddress.ip_address)),
+            "".join(f"{ip}\n" for ip in sorted(known_ips, key=ipaddress.ip_address)),
             encoding="utf-8",
         )
     print(f"IP list saved: {output.resolve()}")
