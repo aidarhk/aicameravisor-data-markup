@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ipaddress
 import json
+import re
 import os
 import ssl
 import sys
@@ -99,10 +101,58 @@ def setting_value(client: TrassirClient, path: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
+def _extract_ipv4(value: str) -> str:
+    for candidate in re.findall(r"(?<![\\d.])(?:\\d{1,3}\\.){3}\\d{1,3}(?![\\d.])", value):
+        try:
+            return str(ipaddress.IPv4Address(candidate))
+        except ipaddress.AddressValueError:
+            continue
+    return ""
+
+
+def _export_from_channels(client: TrassirClient, reason: str) -> tuple[list[dict[str, str]], list[str]]:
+    """Fallback for accounts that can list channels but cannot read the object tree."""
+    payload = client.get("channels")
+    if not isinstance(payload, dict):
+        raise TrassirError(f"Неожиданный формат /channels: {type(payload).__name__}")
+    rows: list[dict[str, str]] = []
+    warnings = [f"Не удалось прочитать /objects/ ({reason}); использован запасной способ через /channels."]
+    seen: set[str] = set()
+    for group in ("channels", "remote_channels", "zombies"):
+        for channel in payload.get(group, []) or []:
+            if not isinstance(channel, dict):
+                continue
+            guid = str(channel.get("guid") or "").strip()
+            if not guid or guid in seen:
+                continue
+            seen.add(guid)
+            name = str(channel.get("name") or guid)
+            address = setting_value(client, f"settings/channels/{guid}/info/address_video_main")
+            if not address:
+                address = setting_value(client, f"settings/channels/{guid}/info/address_video_raw")
+            ip = _extract_ipv4(address)
+            rows.append({
+                "ip": ip or "UNKNOWN",
+                "name": name,
+                "guid": guid,
+                "enabled": "unknown",
+                "channels": name,
+            })
+            if not ip:
+                warnings.append(
+                    f"{name} (GUID {guid}): IP не найден в address_video_main/address_video_raw."
+                )
+    rows.sort(key=lambda row: (row["ip"] == "UNKNOWN", row["ip"], row["name"].casefold()))
+    return rows, warnings
+
+
 def export_cameras(client: TrassirClient) -> tuple[list[dict[str, str]], list[str]]:
-    objects = client.get("objects/")
+    try:
+        objects = client.get("objects/")
+    except TrassirError as exc:
+        return _export_from_channels(client, str(exc))
     if not isinstance(objects, list):
-        raise TrassirError(f"Неожиданный формат /objects/: {type(objects).__name__}")
+        return _export_from_channels(client, f"неожиданный формат /objects/: {type(objects).__name__}")
 
     devices = {
         str(item.get("guid")): item
