@@ -102,7 +102,7 @@ def setting_value(client: TrassirClient, path: str) -> str:
 
 
 def _extract_ipv4(value: str) -> str:
-    for candidate in re.findall(r"(?<![\\d.])(?:\\d{1,3}\\.){3}\\d{1,3}(?![\\d.])", value):
+    for candidate in re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", value):
         try:
             return str(ipaddress.IPv4Address(candidate))
         except ipaddress.AddressValueError:
