@@ -84,8 +84,9 @@ python scripts/export_trassir_cameras.py --host 192.168.1.200 --username "user" 
 2. Получает дерево объектов через `/objects/` и выбирает объекты класса `IP Device`.
 3. Для каждого GUID читает `/settings/ip_cameras/{GUID}/name`, `connection_ip` и `grabber_enabled`.
 4. Связывает каналы с IP-устройством по полю `parent` из дерева объектов.
+5. Если доступ к `/objects/` закрыт, пробует запасной вариант: список `/channels` и IP из `address_video_main/address_video_raw` настроек канала, если сервер включает его в ответ.
 
-TRASSIR документирует `connection_ip` как IP-адрес подключённого устройства. Обычная учётная запись должна иметь права на чтение дерева объектов и настроек IP-устройств. Если сервер возвращает отказ в доступе или не отдаёт `connection_ip`, скрипт выводит предупреждение; в TXT для такого устройства будет `UNKNOWN`, а не выдуманный адрес. В таком случае нужен пользователь с соответствующими правами или SDK password. Скрипт только читает данные и не меняет настройки TRASSIR.
+TRASSIR документирует `connection_ip` как IP-адрес подключённого устройства. Обычной учётной записи нужны права на чтение дерева объектов и настроек IP-устройств. Запасной вариант может сработать с более ограниченными правами, если доступны настройки канала и в адресе потока содержится IP. Если сервер не отдаёт адрес, скрипт выводит предупреждение; в TXT будет `UNKNOWN`, а не выдуманный IP. Скрипт только читает данные и не меняет настройки TRASSIR.
 
 Документация: [общий формат запросов и авторизация](https://trassir.com/software-updates/manual/sdk-request.html), [дерево объектов](https://storage.trassir.com/manual/en/sdk-examples-tree.html), [список каналов](https://trassir.com/software-updates/manual/sdk-examples-channels.html), [настройки IP-устройств и поле connection_ip](https://storage.trassir.com/manual/en/sdk-settings-ip_cameras.html).
 
