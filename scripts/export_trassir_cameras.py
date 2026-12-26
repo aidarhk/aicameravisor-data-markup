@@ -63,8 +63,10 @@ class TrassirClient:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise TrassirError(f"TRASSIR вернул не JSON для /{path}: {raw[:300]}") from exc
-        if isinstance(data, dict) and (data.get("error_code") or data.get("success") is False):
-            raise TrassirError(f"TRASSIR отклонил /{path}: {data}")
+        if isinstance(data, dict):
+            success = data.get("success")
+            if data.get("error_code") or success is False or success == 0:
+                raise TrassirError(f"TRASSIR отклонил /{path}: {data}")
         return data
 
     def login(self) -> None:
@@ -73,9 +75,19 @@ class TrassirClient:
         if not self.username or not self.password:
             raise TrassirError("Укажите TRASSIR_USERNAME/TRASSIR_PASSWORD или SDK password.")
         result = self._request("login", {"username": self.username, "password": self.password})
-        sid = result.get("sid") if isinstance(result, dict) else None
+        if not isinstance(result, dict):
+            raise TrassirError(
+                f"TRASSIR вернул неожиданный ответ на /login: {type(result).__name__}"
+            )
+        success = result.get("success")
+        if result.get("error_code") or success is False or success == 0:
+            raise TrassirError(f"TRASSIR отклонил авторизацию /login: {result}")
+        sid = result.get("sid")
         if not sid:
-            raise TrassirError(f"Не удалось получить сессию TRASSIR: {result}")
+            raise TrassirError(
+                "TRASSIR не вернул sid после /login. "
+                f"Ответ сервера: {result}"
+            )
         self.sid = str(sid)
 
     def get(self, path: str) -> Any:
@@ -205,7 +217,7 @@ def main() -> int:
     parser.add_argument("--password", default=os.getenv("TRASSIR_PASSWORD", ""))
     parser.add_argument("--sdk-password", default=os.getenv("TRASSIR_SDK_PASSWORD", ""),
                         help="SDK password; альтернативно логину обычного пользователя")
-    parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--verify-tls", action="store_true",
                         help="Проверять TLS-сертификат (по умолчанию для локального TRASSIR отключено)")
     parser.add_argument("--output", default="output/trassir_cameras.csv",
@@ -231,8 +243,11 @@ def main() -> int:
     except TrassirError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         print(
-            "Подсказка: SDK должен быть включён на сервере; у учётной записи "
-            "должны быть права на просмотр объектов и настроек IP-устройств.",
+            "Проверьте адрес/порт, доступность SDK и правильность учётных данных. "
+            "Для обычной учётной записи TRASSIR должен вернуть sid из /login; "
+            "для чтения IP-адресов через /objects/ также требуются права на "
+            "дерево объектов и настройки IP-устройств. Отдельный SDK password "
+            "можно передать через TRASSIR_SDK_PASSWORD.",
             file=sys.stderr,
         )
         return 2
