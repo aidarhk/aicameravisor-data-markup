@@ -42,6 +42,53 @@ python app.py
 
 Чтобы объединить данные, скопируйте содержимое папок images и labels в одноимённые папки `output/dataset/helmet/` основного проекта. Прямоугольник выделяйте вокруг всего человека, как в существующем датасете. Не размечайте неоднозначные объекты и соблюдайте разрешения на запись/сбор изображений.
 
+## Получение IP-адресов и названий камер из TRASSIR
+
+Скрипт `scripts/export_trassir_cameras.py` обращается к TRASSIR SDK и сохраняет список зарегистрированных IP-устройств в формате `IP — название камеры`. Для каждого устройства он получает GUID, имя, IP-адрес, состояние включения и связанные каналы (если TRASSIR их возвращает).
+
+### Запуск в PowerShell
+
+Для обычной учётной записи TRASSIR:
+
+~~~powershell
+$env:TRASSIR_HOST = "192.168.1.200"
+$env:TRASSIR_SDK_PORT = "8080"
+$env:TRASSIR_USERNAME = "ваш_логин"
+$env:TRASSIR_PASSWORD = "ваш_пароль"
+python scripts/export_trassir_cameras.py
+~~~
+
+Если у вас есть отдельный SDK password, можно использовать его вместо логина и пароля пользователя:
+
+~~~powershell
+$env:TRASSIR_HOST = "192.168.1.200"
+$env:TRASSIR_SDK_PASSWORD = "ваш_sdk_password"
+python scripts/export_trassir_cameras.py
+~~~
+
+Либо передать параметры аргументами:
+
+~~~powershell
+python scripts/export_trassir_cameras.py --host 192.168.1.200 --username "user" --password "password"
+~~~
+
+Результаты:
+- `output/trassir_cameras.txt` — строки `IP<TAB>название`.
+- `output/trassir_cameras.csv` — IP, название, GUID, состояние устройства и связанные каналы.
+
+Можно изменить файлы результата параметрами `--output` и `--txt`. По умолчанию используется HTTPS на порту 8080. Для локальных TRASSIR-серверов с самоподписанным сертификатом проверка сертификата отключена; `--verify-tls` включает стандартную проверку TLS.
+
+### Как работает интеграция и ограничения прав
+
+1. Создаёт SDK-сессию через `/login` (либо использует SDK password).
+2. Получает дерево объектов через `/objects/` и выбирает объекты класса `IP Device`.
+3. Для каждого GUID читает `/settings/ip_cameras/{GUID}/name`, `connection_ip` и `grabber_enabled`.
+4. Связывает каналы с IP-устройством по полю `parent` из дерева объектов.
+
+TRASSIR документирует `connection_ip` как IP-адрес подключённого устройства. Обычная учётная запись должна иметь права на чтение дерева объектов и настроек IP-устройств. Если сервер возвращает отказ в доступе или не отдаёт `connection_ip`, скрипт выводит предупреждение; в TXT для такого устройства будет `UNKNOWN`, а не выдуманный адрес. В таком случае нужен пользователь с соответствующими правами или SDK password. Скрипт только читает данные и не меняет настройки TRASSIR.
+
+Документация: [общий формат запросов и авторизация](https://trassir.com/software-updates/manual/sdk-request.html), [дерево объектов](https://storage.trassir.com/manual/en/sdk-examples-tree.html), [список каналов](https://trassir.com/software-updates/manual/sdk-examples-channels.html), [настройки IP-устройств и поле connection_ip](https://storage.trassir.com/manual/en/sdk-settings-ip_cameras.html).
+
 ## Поиск RTSP-камер и сохранение кадров
 
 Скрипт `scripts/scan_rtsp_cameras.py` проверяет адреса в сети `192.168.0.0/16` на стандартных RTSP-портах 554, 8554 и 10554. Для каждого найденного RTSP-адреса он:
