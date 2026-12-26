@@ -267,10 +267,14 @@ def main() -> int:
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        "".join(f"{ip}\n" for ip, _port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1]))),
-        encoding="utf-8",
-    )
+    # Keep cached IPs even if a camera is temporarily unreachable.
+    if found or not cached_ips:
+        known_ips = set(cached_ips)
+        known_ips.update(ip for ip, _port in found)
+        output.write_text(
+            "".join(f"{ip}\\n" for ip in sorted(known_ips, key=ipaddress.ip_address)),
+            encoding="utf-8",
+        )
     print(f"IP list saved: {output.resolve()}")
 
     screenshot_dir = Path(args.screenshots)
