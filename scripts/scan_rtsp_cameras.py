@@ -20,31 +20,31 @@ import numpy as np
 
 
 def parse_digest(value: str) -> dict[str, str]:
-    match = re.search(r"Digest\\s+(.+)", value, re.IGNORECASE)
+    match = re.search(r"Digest\s+(.+)", value, re.IGNORECASE)
     if not match:
         return {}
     return {
         key.lower(): (quoted or unquoted)
         for key, quoted, unquoted in re.findall(
-            r'(\\w+)=(?:"([^"]*)"|([^,\\s]+))', match.group(1)
+            r'(\w+)=(?:"([^"]*)"|([^,\s]+))', match.group(1)
         )
     }
 
 
 def rtsp_request(ip: str, port: int, method: str, auth_header: str = "") -> tuple[int, str]:
     request = (
-        f"{method} rtsp://{ip}:{port}/ RTSP/1.0\\r\\n"
-        "CSeq: 1\\r\\n"
-        "User-Agent: AiCameraVisor-RTSP-Scanner/1.0\\r\\n"
-        + (f"{auth_header}\\r\\n" if auth_header else "")
-        + "\\r\\n"
+        f"{method} rtsp://{ip}:{port}/ RTSP/1.0\r\n"
+        "CSeq: 1\r\n"
+        "User-Agent: AiCameraVisor-RTSP-Scanner/1.0\r\n"
+        + (f"{auth_header}\r\n" if auth_header else "")
+        + "\r\n"
     )
     with socket.create_connection((ip, port), timeout=1.2) as sock:
         sock.settimeout(1.5)
         sock.sendall(request.encode("ascii", errors="ignore"))
         response = sock.recv(8192).decode("latin-1", errors="replace")
     first = response.splitlines()[0] if response else ""
-    match = re.match(r"RTSP/\\d(?:\\.\\d)?\\s+(\\d{3})", first)
+    match = re.match(r"RTSP/\d(?:\.\d)?\s+(\d{3})", first)
     return (int(match.group(1)), response) if match else (0, response)
 
 
@@ -228,14 +228,14 @@ def main() -> int:
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(
-        "".join(f"{ip}\\n" for ip, _port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1]))),
+        "".join(f"{ip}\n" for ip, _port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1]))),
         encoding="utf-8",
     )
     print(f"IP list saved: {output.resolve()}")
 
     screenshot_dir = Path(args.screenshots)
     screenshot_dir.mkdir(parents=True, exist_ok=True)
-    report_lines = ["IP\\tRTSP port\\tFrame status\\tRTSP path"]
+    report_lines = ["IP\tRTSP port\tFrame status\tRTSP path"]
     timeout_ms = max(100, int(args.snapshot_timeout * 1000))
     for ip, port in sorted(found, key=lambda item: (ipaddress.ip_address(item[0]), item[1])):
         frame, captured, path = capture_one_frame(
@@ -244,14 +244,14 @@ def main() -> int:
         image_path = screenshot_dir / f"{ip.replace('.', '_')}.jpg"
         if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 92]):
             print(f"[ERROR] Could not save screenshot: {image_path}")
-            report_lines.append(f"{ip}\\t{port}\\tSAVE_ERROR\\t")
+            report_lines.append(f"{ip}\t{port}\tSAVE_ERROR\t")
             continue
         status = "OK" if captured else "BLACK_FRAME_NO_STREAM"
-        report_lines.append(f"{ip}\\t{port}\\t{status}\\t{path}")
+        report_lines.append(f"{ip}\t{port}\t{status}\t{path}")
         print(f"[{'FRAME' if captured else 'BLACK'}] {ip}:{port} -> {image_path}")
 
     report_path = screenshot_dir / "report.txt"
-    report_path.write_text("\\n".join(report_lines) + "\\n", encoding="utf-8")
+    report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
     print(f"Done. RTSP endpoints: {len(found)}")
     print(f"Screenshots: {screenshot_dir.resolve()}")
     print(f"Capture report: {report_path.resolve()}")
