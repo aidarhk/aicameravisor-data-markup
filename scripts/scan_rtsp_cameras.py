@@ -76,20 +76,27 @@ def probe(ip: str, ports: list[int], username: str, password: str) -> Optional[t
             if status == 0:
                 continue
             if status == 401 and username:
-                challenge = next(
-                    (line.split(":", 1)[1].strip() for line in response.splitlines()
-                     if line.lower().startswith("www-authenticate:")),
-                    "",
-                )
-                auth = ""
-                if challenge.lower().startswith("digest"):
-                    auth = digest_header(username, password, challenge, f"rtsp://{ip}:{port}/")
-                elif challenge.lower().startswith("basic"):
-                    import base64
-                    token = base64.b64encode(f"{username}:{password}".encode()).decode()
-                    auth = f"Authorization: Basic {token}"
-                if auth:
-                    status, _ = rtsp_request(ip, port, "OPTIONS", auth)
+                # A first 401 is the normal RTSP challenge; retry using every
+                # advertised scheme (some cameras advertise Basic and Digest).
+                import base64
+                challenges = [
+                    line.split(":", 1)[1].strip()
+                    for line in response.splitlines()
+                    if line.lower().startswith("www-authenticate:")
+                ]
+                auth_headers = []
+                for challenge in challenges:
+                    if challenge.lower().startswith("digest"):
+                        header = digest_header(username, password, challenge, f"rtsp://{ip}:{port}/")
+                        if header:
+                            auth_headers.append(header)
+                    elif challenge.lower().startswith("basic"):
+                        token = base64.b64encode(f"{username}:{password}".encode()).decode()
+                        auth_headers.append(f"Authorization: Basic {token}")
+                for auth in auth_headers:
+                    status, authenticated_response = rtsp_request(ip, port, "OPTIONS", auth)
+                    if status != 401:
+                        break
             if status in {200, 201, 202, 204, 301, 302, 400, 401, 403, 404, 405, 454, 455, 457}:
                 return ip, port
         except (OSError, TimeoutError):
@@ -208,22 +215,55 @@ def main() -> int:
         parser.error("Snapshot timeout and image dimensions must be positive.")
     workers = max(1, min(args.workers, 512))
 
-    hosts = (str(address) for address in network.hosts())
+    output = Path(args.output)
     found: set[tuple[str, int]] = set()
-    total = network.num_addresses - 2 if network.prefixlen < 31 else network.num_addresses
-    print(f"Scanning {network} ({total} addresses), RTSP ports: {ports}")
+    cached_ips: list[str] = []
+    if output.is_file():
+        for line in output.read_text(encoding="utf-8-sig").splitlines():
+            candidate = line.strip()
+            try:
+                address = ipaddress.ip_address(candidate)
+                if address.version == 4 and str(address).startswith("192.168.") and candidate not in cached_ips:
+                    cached_ips.append(candidate)
+            except ValueError:
+                continue
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(probe, ip, ports, args.username, args.password) for ip in hosts]
-        completed = 0
-        for future in concurrent.futures.as_completed(futures):
-            completed += 1
-            result = future.result()
+    if cached_ips:
+        # Reuse known IPs; do not sweep/ping the network again.
+        report_path = Path(args.screenshots) / "report.txt"
+        cached_ports: dict[str, set[int]] = {}
+        if report_path.is_file():
+            for line in report_path.read_text(encoding="utf-8-sig").splitlines()[1:]:
+                columns = line.split("\\t")
+                if len(columns) >= 2:
+                    try:
+                        cached_ports.setdefault(columns[0], set()).add(int(columns[1]))
+                    except ValueError:
+                        pass
+        print(f"Using {len(cached_ips)} cached camera IPs from {output}; network scan skipped.")
+        for ip in cached_ips:
+            candidate_ports = sorted(cached_ports.get(ip, set())) or ports
+            result = probe(ip, candidate_ports, args.username, args.password)
             if result:
                 found.add(result)
                 print(f"[RTSP] {result[0]}:{result[1]}")
-            if completed % 1024 == 0:
-                print(f"Progress: {completed}/{total}; found: {len(found)}")
+            else:
+                print(f"[WARN] No RTSP response from cached IP {ip}")
+    else:
+        hosts = (str(address) for address in network.hosts())
+        total = network.num_addresses - 2 if network.prefixlen < 31 else network.num_addresses
+        print(f"Scanning {network} ({total} addresses), RTSP ports: {ports}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(probe, ip, ports, args.username, args.password) for ip in hosts]
+            completed = 0
+            for future in concurrent.futures.as_completed(futures):
+                completed += 1
+                result = future.result()
+                if result:
+                    found.add(result)
+                    print(f"[RTSP] {result[0]}:{result[1]}")
+                if completed % 1024 == 0:
+                    print(f"Progress: {completed}/{total}; found: {len(found)}")
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
