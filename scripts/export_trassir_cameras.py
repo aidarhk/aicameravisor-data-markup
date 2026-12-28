@@ -22,6 +22,31 @@ class TrassirError(RuntimeError):
     pass
 
 
+
+def load_env_file(path: Path) -> None:
+    """Load KEY=VALUE pairs without overriding variables already set in the process."""
+    if not path.is_file():
+        return
+    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if "=" not in line:
+            raise TrassirError(f"Некорректная строка {line_number} в {path}: ожидалось KEY=VALUE")
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise TrassirError(f"Некорректное имя переменной в {path}, строка {line_number}")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        os.environ.setdefault(key, value)
+
+
 class TrassirClient:
     def __init__(
         self,
@@ -207,9 +232,17 @@ def export_cameras(client: TrassirClient) -> tuple[list[dict[str, str]], list[st
 
 
 def main() -> int:
+    env_file = Path(os.getenv("TRASSIR_ENV_FILE", Path(__file__).resolve().parents[1] / ".env.trassir"))
+    try:
+        load_env_file(env_file)
+    except (OSError, TrassirError) as exc:
+        print(f"[ERROR] Не удалось прочитать файл настроек {env_file}: {exc}", file=sys.stderr)
+        return 2
+
     parser = argparse.ArgumentParser(
         description="Получить из TRASSIR список IP-камер и их названий."
     )
+    parser.add_argument("--env-file", default=str(env_file), help="Путь к отдельному файлу настроек TRASSIR")
     parser.add_argument("--host", default=os.getenv("TRASSIR_HOST", ""),
                         help="IP/имя TRASSIR-сервера (или TRASSIR_HOST)")
     parser.add_argument("--port", type=int, default=int(os.getenv("TRASSIR_SDK_PORT", "8080")))
