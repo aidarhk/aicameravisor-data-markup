@@ -242,7 +242,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Получить из TRASSIR список IP-камер и их названий."
     )
-    parser.add_argument("--env-file", default=str(env_file), help="Путь к отдельному файлу настроек TRASSIR")
     parser.add_argument("--host", default=os.getenv("TRASSIR_HOST", ""),
                         help="IP/имя TRASSIR-сервера (или TRASSIR_HOST)")
     parser.add_argument("--port", type=int, default=int(os.getenv("TRASSIR_SDK_PORT", "8080")))
@@ -250,7 +249,7 @@ def main() -> int:
     parser.add_argument("--password", default=os.getenv("TRASSIR_PASSWORD", ""))
     parser.add_argument("--sdk-password", default=os.getenv("TRASSIR_SDK_PASSWORD", ""),
                         help="SDK password; альтернативно логину обычного пользователя")
-    parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--timeout", type=float, default=float(os.getenv("TRASSIR_TIMEOUT", "20")) )
     parser.add_argument("--verify-tls", action="store_true",
                         help="Проверять TLS-сертификат (по умолчанию для локального TRASSIR отключено)")
     parser.add_argument("--output", default="output/trassir_cameras.csv",
