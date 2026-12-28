@@ -46,37 +46,47 @@ python app.py
 
 Скрипт `scripts/export_trassir_cameras.py` обращается к TRASSIR SDK и сохраняет список зарегистрированных IP-устройств в формате `IP — название камеры`. Для каждого устройства он получает GUID, имя, IP-адрес, состояние включения и связанные каналы (если TRASSIR их возвращает).
 
-### Запуск в PowerShell
+### Настройка подключения через отдельный .env-файл
 
-Для обычной учётной записи TRASSIR:
+В корне репозитория находится шаблон `.env.trassir.example`. Скопируйте его в отдельный локальный файл `.env.trassir`:
 
 ~~~powershell
-$env:TRASSIR_HOST = "192.168.1.200"
-$env:TRASSIR_SDK_PORT = "8080"
-$env:TRASSIR_USERNAME = "ваш_логин"
-$env:TRASSIR_PASSWORD = "ваш_пароль"
+Copy-Item .env.trassir.example .env.trassir
+notepad .env.trassir
+~~~
+
+Заполните адрес сервера и **один** способ авторизации:
+- `TRASSIR_USERNAME` и `TRASSIR_PASSWORD` — логин и пароль пользователя TRASSIR SDK;
+- либо `TRASSIR_SDK_PASSWORD` — отдельный SDK password.
+
+Пример содержимого:
+
+~~~dotenv
+TRASSIR_HOST=192.168.2.105
+TRASSIR_SDK_PORT=8080
+TRASSIR_USERNAME=ваш_логин
+TRASSIR_PASSWORD=ваш_пароль
+TRASSIR_SDK_PASSWORD=
+TRASSIR_TIMEOUT=20
+~~~
+
+Не заполняйте одновременно оба способа авторизации. Если используете SDK password, оставьте `TRASSIR_USERNAME` и `TRASSIR_PASSWORD` пустыми.
+
+Запустите экспорт обычной командой:
+
+~~~powershell
 python scripts/export_trassir_cameras.py
 ~~~
 
-Если у вас есть отдельный SDK password, можно использовать его вместо логина и пароля пользователя:
+Скрипт автоматически читает `.env.trassir` из корня репозитория. Переменные, уже заданные в текущем PowerShell-сеансе, имеют приоритет над значениями файла. При необходимости можно указать другой файл через переменную окружения `TRASSIR_ENV_FILE`.
 
-~~~powershell
-$env:TRASSIR_HOST = "192.168.1.200"
-$env:TRASSIR_SDK_PASSWORD = "ваш_sdk_password"
-python scripts/export_trassir_cameras.py
-~~~
-
-Либо передать параметры аргументами:
-
-~~~powershell
-python scripts/export_trassir_cameras.py --host 192.168.1.200 --username "user" --password "password"
-~~~
+Файл `.env.trassir` добавлен в `.gitignore`: ваши пароли не попадут в Git. В репозитории хранится только безопасный шаблон `.env.trassir.example`.
 
 Результаты:
 - `output/trassir_cameras.txt` — строки `IP<TAB>название`.
 - `output/trassir_cameras.csv` — IP, название, GUID, состояние устройства и связанные каналы.
 
-Можно изменить файлы результата параметрами `--output` и `--txt`. По умолчанию используется HTTPS на порту 8080 и тайм-аут 20 секунд (можно изменить через `--timeout`). Для локальных TRASSIR-серверов с самоподписанным сертификатом проверка сертификата отключена; `--verify-tls` включает стандартную проверку TLS.
+По умолчанию используется HTTPS на порту 8080 и тайм-аут 20 секунд (можно изменить через `TRASSIR_TIMEOUT` или `--timeout`). Для локальных TRASSIR-серверов с самоподписанным сертификатом проверка сертификата отключена; `--verify-tls` включает стандартную проверку TLS.
 
 ### Как работает интеграция и ограничения прав
 
