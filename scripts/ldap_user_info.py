@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticate one active LDAP user and export their name, login, and job title."""
+"""Authenticate one active LDAP user and export their name, login, job title, and department."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ except ImportError:
 
 
 DISABLED_ACCOUNT_MATCH = "(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
-RESULT_ATTRIBUTES = ["displayName", "sAMAccountName", "title", "userAccountControl"]
+RESULT_ATTRIBUTES = ["displayName", "sAMAccountName", "title", "department", "userAccountControl"]
 
 
 def load_env_file(path: Path) -> None:
@@ -172,6 +172,7 @@ def main() -> int:
             "full_name": first_value(raw.get("displayName")),
             "username": first_value(raw.get("sAMAccountName")),
             "job_title": first_value(raw.get("title")),
+            "department": first_value(raw.get("department")),
         }
         output = Path("output/ldap_user_info.json")
         output.parent.mkdir(parents=True, exist_ok=True)
