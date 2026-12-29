@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Authenticate an LDAP user and export their non-secret directory attributes."""
+"""Authenticate one active LDAP user and export their name, login, and job title."""
 
 from __future__ import annotations
 
-import argparse
 import getpass
 import json
 import os
@@ -15,17 +14,15 @@ from typing import Any
 from urllib.parse import urlparse
 
 try:
-    from ldap3 import ALL_ATTRIBUTES, Connection, Server, Tls, SUBTREE
+    from ldap3 import Connection, Server, Tls, SUBTREE
     from ldap3.utils.conv import escape_filter_chars
 except ImportError:
     print("Missing dependency: install it with 'pip install ldap3'", file=sys.stderr)
     raise SystemExit(2)
 
 
-SENSITIVE_ATTRS = {
-    "userpassword", "unicodepwd", "supplementalcredentials", "dbcspwd",
-    "ntpasswordhistory", "lmpassword", "nths", "lmhash", "nthash",
-}
+DISABLED_ACCOUNT_MATCH = "(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
+RESULT_ATTRIBUTES = ["displayName", "sAMAccountName", "title", "userAccountControl"]
 
 
 def load_env_file(path: Path) -> None:
@@ -68,10 +65,7 @@ def make_server() -> Server:
     if parsed.scheme not in {"ldap", "ldaps"} or not parsed.hostname:
         raise ValueError("LDAP_URL must look like ldap://host:389 or ldaps://host:636")
     ca_path = os.getenv("LDAP_CA_CERT_PATH", "").strip() or None
-    tls = Tls(
-        validate=ssl.CERT_REQUIRED,
-        ca_certs_file=ca_path,
-    )
+    tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=ca_path)
     return Server(
         parsed.hostname,
         port=parsed.port or (636 if parsed.scheme == "ldaps" else 389),
@@ -82,18 +76,10 @@ def make_server() -> Server:
     )
 
 
-def json_value(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+def first_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
-        return [json_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(k): json_value(v) for k, v in value.items()}
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
+        return value[0] if value else None
+    return value
 
 
 def main() -> int:
@@ -133,6 +119,8 @@ def main() -> int:
             .replace("{login}", escaped_login)
             .replace("{id}", escaped_login)
         )
+        # Active Directory bitwise matching rule: exclude accounts with ACCOUNTDISABLE (0x2).
+        search_filter = f"(&{search_filter}{DISABLED_ACCOUNT_MATCH})"
 
         reader = Connection(
             server,
@@ -147,21 +135,29 @@ def main() -> int:
                 search_base=search_base,
                 search_filter=search_filter,
                 search_scope=SUBTREE,
-                attributes=ALL_ATTRIBUTES,
+                attributes=RESULT_ATTRIBUTES,
                 size_limit=2,
             )
             entries = list(reader.entries)
             if not entries:
-                raise ValueError("No user found. Check LDAP_SEARCH_FILTER and LDAP_USER_SEARCH_BASE.")
+                raise ValueError(
+                    "No active user found. The account may be disabled, or LDAP_SEARCH_FILTER / "
+                    "LDAP_USER_SEARCH_BASE may be incorrect."
+                )
             if len(entries) != 1:
                 raise ValueError("More than one user matched. Narrow LDAP_SEARCH_FILTER.")
             entry = entries[0]
             user_dn = entry.entry_dn
-            raw_attributes = entry.entry_attributes_as_dict
+            raw = entry.entry_attributes_as_dict
         finally:
             reader.unbind()
 
-        # Verify the supplied password by binding as the exact DN returned by the directory.
+        # Defensive check in addition to the LDAP-side filter.
+        user_account_control = first_value(raw.get("userAccountControl"))
+        if user_account_control is not None and int(user_account_control) & 0x2:
+            raise ValueError("The LDAP account is disabled; employee was excluded.")
+
+        # Verify the supplied password against the exact DN returned by the directory.
         auth = Connection(
             server,
             user=user_dn,
@@ -172,34 +168,10 @@ def main() -> int:
         )
         auth.unbind()
 
-        attributes: dict[str, Any] = {}
-        omitted: list[str] = []
-        for name, value in raw_attributes.items():
-            if name.lower() in SENSITIVE_ATTRS or any(
-                marker in name.lower() for marker in ("password", "credential", "secret", "hash")
-            ):
-                omitted.append(name)
-                continue
-            attributes[name] = json_value(value)
-
-        id_attr = os.getenv("LDAP_ID", "sAMAccountName").strip()
-        username_attr = os.getenv("LDAP_USERNAME", "sAMAccountName").strip()
-        email_attr = os.getenv("LDAP_EMAIL", "mail").strip()
-        full_name_attr = os.getenv("LDAP_FULL_NAME", "displayName").strip()
-
-        def first(attr: str) -> Any:
-            value = attributes.get(attr)
-            return value[0] if isinstance(value, list) and value else value
-
         result = {
-            "authenticated": True,
-            "dn": user_dn,
-            "id": first(id_attr),
-            "username": first(username_attr),
-            "full_name": first(full_name_attr),
-            "email": first(email_attr),
-            "attributes": attributes,
-            "omitted_sensitive_attributes": omitted,
+            "full_name": first_value(raw.get("displayName")),
+            "username": first_value(raw.get("sAMAccountName")),
+            "job_title": first_value(raw.get("title")),
         }
         output = Path("output/ldap_user_info.json")
         output.parent.mkdir(parents=True, exist_ok=True)
